@@ -10,11 +10,47 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:geocoding/geocoding.dart';
+import 'package:shared_preferences/shared_preferences.dart'; // 🔹 ADDED
 
 // Local imports
 import 'adminportal.dart';
 import 'models/grievance_model.dart';
 import 'services/api_service.dart';
+
+/// =====================
+///  SharedPreferences helpers for Citizen auth
+/// =====================
+const String _citizenEmailsKey = 'citizen_emails';
+
+Future<void> _saveCitizenRegistration({
+  required String email,
+  required String password,
+  required String fullName,
+}) async {
+  final prefs = await SharedPreferences.getInstance();
+
+  // Maintain list of registered emails
+  final emails = prefs.getStringList(_citizenEmailsKey) ?? [];
+  if (!emails.contains(email)) {
+    emails.add(email);
+    await prefs.setStringList(_citizenEmailsKey, emails);
+  }
+
+  // Store password and optional full name
+  await prefs.setString('citizen_password_$email', password);
+  await prefs.setString('citizen_fullname_$email', fullName);
+}
+
+Future<bool> _isCitizenRegistered(String email) async {
+  final prefs = await SharedPreferences.getInstance();
+  final emails = prefs.getStringList(_citizenEmailsKey) ?? [];
+  return emails.contains(email);
+}
+
+Future<String?> _getCitizenPassword(String email) async {
+  final prefs = await SharedPreferences.getInstance();
+  return prefs.getString('citizen_password_$email');
+}
 
 /// Global helpline launcher (1902)
 Future<void> launchHelpline() async {
@@ -312,7 +348,7 @@ class _LoginWrapperPageState extends State<LoginWrapperPage> {
 }
 
 // ======================================================
-//  Citizen Login + Registration (UI only, no auth)
+//  Citizen Login + Registration (with SharedPreferences auth)
 // ======================================================
 
 class CitizenLoginPage extends StatefulWidget {
@@ -342,29 +378,60 @@ class _CitizenLoginPageState extends State<CitizenLoginPage> {
     super.dispose();
   }
 
-  void _submitLogin() {
+  // 🔹 UPDATED: Now checks email + password from SharedPreferences
+  void _submitLogin() async {
     if (_formKey.currentState!.validate()) {
+      final email = emailCtrl.text.trim().toLowerCase();
+      final password = passCtrl.text;
+
+      // 1. Check if email is registered
+      final isRegistered = await _isCitizenRegistered(email);
+      if (!isRegistered) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No account found for this email. Please register first.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      // 2. Check password
+      final storedPassword = await _getCitizenPassword(email);
+      if (storedPassword == null || storedPassword != password) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Incorrect password. Please try again.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      // 3. If both correct → proceed to home
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Logging in...')),
+        SnackBar(content: Text('Logging in as $email ...')),
       );
+
       Future.delayed(const Duration(milliseconds: 700), () {
         if (!mounted) return;
 
-        final userNameToDisplay =
-            widget.initialUserName ?? "Verified Citizen";
+        // ✅ Always use email as user key
+        final userKey = email;
 
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
-            builder: (context) => HomePage(userName: userNameToDisplay),
+            builder: (context) => HomePage(userName: userKey),
           ),
         );
       });
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content:
-          Text('Please enter valid credentials in all fields.'),
+          content: Text('Please enter valid credentials in all fields.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -401,13 +468,11 @@ class _CitizenLoginPageState extends State<CitizenLoginPage> {
             ),
             errorBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide:
-              const BorderSide(color: Colors.red, width: 2),
+              borderSide: const BorderSide(color: Colors.red, width: 2),
             ),
             focusedErrorBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
-              borderSide:
-              const BorderSide(color: Colors.red, width: 2),
+              borderSide: const BorderSide(color: Colors.red, width: 2),
             ),
             prefixIcon: Icon(icon, color: Colors.grey),
             suffixIcon: showEye
@@ -421,8 +486,8 @@ class _CitizenLoginPageState extends State<CitizenLoginPage> {
               onPressed: onEyeTap,
             )
                 : null,
-            contentPadding: const EdgeInsets.symmetric(
-                vertical: 14, horizontal: 12),
+            contentPadding:
+            const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
           ),
           keyboardType: label.contains('Email')
               ? TextInputType.emailAddress
@@ -519,8 +584,8 @@ class _CitizenLoginPageState extends State<CitizenLoginPage> {
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
                     ),
-                    child:
-                    const Text("Sign In", style: TextStyle(fontSize: 16)),
+                    child: const Text("Sign In",
+                        style: TextStyle(fontSize: 16)),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -580,8 +645,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label,
-            style:
-            const TextStyle(color: Colors.white, fontSize: 14)),
+            style: const TextStyle(color: Colors.white, fontSize: 14)),
         const SizedBox(height: 8),
         if (isDropdown)
           Container(
@@ -717,27 +781,58 @@ class _RegistrationPageState extends State<RegistrationPage> {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: () {
-                          final newUserName =
-                          fullNameCtrl.text.trim();
+                        // 🔹 UPDATED: save to SharedPreferences
+                        onPressed: () async {
+                          final fullName = fullNameCtrl.text.trim();
+                          final email =
+                          emailCtrl.text.trim().toLowerCase();
+                          final password =
+                          passwordCtrl.text.trim();
+
+                          if (fullName.isEmpty ||
+                              email.isEmpty ||
+                              password.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    'Please enter full name, email and password.'),
+                              ),
+                            );
+                            return;
+                          }
+
+                          // Save registration details
+                          await _saveCitizenRegistration(
+                            email: email,
+                            password: password,
+                            fullName: fullName,
+                          );
+
+                          // We will use EMAIL as the stable user key.
+                          final newUserKey = email;
+
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                "Registration Successful for $newUserName! Please Log In.",
+                                "Registration Successful for $fullName! Please Log In with $email.",
                               ),
-                              duration: const Duration(seconds: 3),
+                              duration:
+                              const Duration(seconds: 3),
                             ),
                           );
-                          Navigator.pop(context, newUserName);
+
+                          // Return the email as the "userName"/key.
+                          Navigator.pop(context, newUserKey);
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.white,
                           foregroundColor:
                           Theme.of(context).primaryColor,
-                          padding:
-                          const EdgeInsets.symmetric(vertical: 16),
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 16),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius:
+                            BorderRadius.circular(12),
                           ),
                         ),
                         child: const Text(
@@ -762,7 +857,8 @@ class _RegistrationPageState extends State<RegistrationPage> {
               ),
               child: Column(
                 children: [
-                  const Icon(Icons.shield_outlined, color: Colors.blue),
+                  const Icon(Icons.shield_outlined,
+                      color: Colors.blue),
                   const SizedBox(height: 8),
                   const Text(
                     "Your Privacy is Protected",
@@ -829,10 +925,13 @@ class _HomePageState extends State<HomePage> {
     });
     try {
       final all = await ApiService.fetchAllGrievances();
-      final mine = all.where((g) => g.userName == widget.userName).toList();
+      final mine =
+      all.where((g) => g.userName == widget.userName).toList();
       mine.sort((a, b) {
-        final ad = a.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final bd = b.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final ad =
+            a.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final bd =
+            b.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
         return bd.compareTo(ad);
       });
       setState(() => _myGrievances = mine);
@@ -844,7 +943,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   List<GrievanceModel> get _recentGrievances =>
-      _myGrievances.length <= 3 ? _myGrievances : _myGrievances.take(3).toList();
+      _myGrievances.length <= 3
+          ? _myGrievances
+          : _myGrievances.take(3).toList();
 
   Widget _buildDashboardCard(
       String title,
@@ -1092,7 +1193,8 @@ class _HomePageState extends State<HomePage> {
               onTap: () {
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(
-                      builder: (context) => const LoginWrapperPage()),
+                      builder: (context) =>
+                      const LoginWrapperPage()),
                       (Route<dynamic> route) => false,
                 );
               },
@@ -1125,12 +1227,15 @@ class _HomePageState extends State<HomePage> {
                 gradient: LinearGradient(
                   colors: [
                     Theme.of(context).primaryColor,
-                    Theme.of(context).colorScheme.secondary,
+                    Theme.of(context)
+                        .colorScheme
+                        .secondary,
                   ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius:
+                BorderRadius.circular(16),
               ),
               child: Row(
                 mainAxisAlignment:
@@ -1153,7 +1258,8 @@ class _HomePageState extends State<HomePage> {
                         const Text(
                           "Track your grievances and stay updated on their progress.",
                           style: TextStyle(
-                              color: Colors.white70),
+                              color:
+                              Colors.white70),
                         ),
                       ],
                     ),
@@ -1163,12 +1269,14 @@ class _HomePageState extends State<HomePage> {
                     CrossAxisAlignment.end,
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(8),
+                        padding:
+                        const EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: Colors.white
                               .withOpacity(0.2),
                           borderRadius:
-                          BorderRadius.circular(8),
+                          BorderRadius.circular(
+                              8),
                         ),
                         child: Text(
                           "Today\n${DateTime.now().day} ${[
@@ -1185,7 +1293,8 @@ class _HomePageState extends State<HomePage> {
                             'Nov',
                             'Dec'
                           ][DateTime.now().month - 1]}",
-                          textAlign: TextAlign.center,
+                          textAlign:
+                          TextAlign.center,
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12,
@@ -1212,16 +1321,20 @@ class _HomePageState extends State<HomePage> {
                   Icons.file_copy_outlined,
                   Colors.blue,
                   onTap: () =>
-                      _openTrackStatus(statusFilter: null),
+                      _openTrackStatus(
+                          statusFilter: null),
                 ),
                 const SizedBox(width: 16),
                 _buildDashboardCard(
                   'Pending',
                   pending,
-                  Icons.pending_actions_outlined,
+                  Icons
+                      .pending_actions_outlined,
                   Colors.orange,
                   onTap: () =>
-                      _openTrackStatus(statusFilter: 'New'),
+                      _openTrackStatus(
+                          statusFilter:
+                          'New'),
                 ),
               ],
             ),
@@ -1234,7 +1347,8 @@ class _HomePageState extends State<HomePage> {
                   Icons.check_circle_outline,
                   Colors.green,
                   onTap: () => _openTrackStatus(
-                      statusFilter: 'Resolved'),
+                      statusFilter:
+                      'Resolved'),
                 ),
                 const SizedBox(width: 16),
                 _buildDashboardCard(
@@ -1243,7 +1357,8 @@ class _HomePageState extends State<HomePage> {
                   Icons.directions_run_outlined,
                   Colors.purple,
                   onTap: () => _openTrackStatus(
-                      statusFilter: 'In Progress'),
+                      statusFilter:
+                      'In Progress'),
                 ),
               ],
             ),
@@ -1266,18 +1381,21 @@ class _HomePageState extends State<HomePage> {
                   borderRadius:
                   BorderRadius.circular(12),
                   border: Border.all(
-                    color: Colors.grey.withOpacity(0.3),
+                    color: Colors.grey
+                        .withOpacity(0.3),
                   ),
                 ),
                 child: Column(
                   children: [
                     Icon(Icons.info_outline,
-                        color: Colors.grey, size: 40),
+                        color: Colors.grey,
+                        size: 40),
                     const SizedBox(height: 8),
                     Text(
                       "No grievances submitted yet.",
                       style: TextStyle(
-                          color: Colors.grey[600]),
+                          color:
+                          Colors.grey[600]),
                     ),
                   ],
                 ),
@@ -1290,7 +1408,8 @@ class _HomePageState extends State<HomePage> {
                     child: ListTile(
                       leading: Icon(
                         Icons.assignment,
-                        color: getStatusColor(g.status),
+                        color: getStatusColor(
+                            g.status),
                       ),
                       title: Text(
                           '${g.id ?? '-'} • ${g.title}'),
@@ -1306,7 +1425,8 @@ class _HomePageState extends State<HomePage> {
                           MaterialPageRoute(
                             builder: (_) =>
                                 CitizenGrievanceDetailScreen(
-                                  grievance: g,
+                                  grievance:
+                                  g,
                                 ),
                           ),
                         );
@@ -1331,17 +1451,21 @@ class _HomePageState extends State<HomePage> {
                         "Quick Actions",
                         style: TextStyle(
                           fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.grey[800],
+                          fontWeight:
+                          FontWeight.bold,
+                          color: Colors
+                              .grey[800],
                         ),
                       ),
                       const SizedBox(height: 8),
                       _buildQuickActionButton(
                         'Submit New Grievance',
-                        Icons.add_circle_outline,
+                        Icons
+                            .add_circle_outline,
                         _openGrievanceForm,
-                        color:
-                        Theme.of(context).primaryColor,
+                        color: Theme.of(
+                            context)
+                            .primaryColor,
                       ),
                       _buildQuickActionButton(
                         'Chat with AI Assistant',
@@ -1349,13 +1473,15 @@ class _HomePageState extends State<HomePage> {
                             () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (context) =>
+                            builder:
+                                (context) =>
                                 HelpFAQPage(),
                           ),
                         ),
                         color: Colors.white,
                         textColor:
-                        Theme.of(context).primaryColor,
+                        Theme.of(context)
+                            .primaryColor,
                       ),
                       _buildQuickActionButton(
                         'Call 1902 Helpline',
@@ -1377,8 +1503,10 @@ class _HomePageState extends State<HomePage> {
                         "Advanced Features",
                         style: TextStyle(
                           fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.grey[800],
+                          fontWeight:
+                          FontWeight.bold,
+                          color: Colors
+                              .grey[800],
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -1391,7 +1519,8 @@ class _HomePageState extends State<HomePage> {
                       _buildFeatureCard(
                         'Photo Upload',
                         'Add visual evidence',
-                        Icons.photo_camera_outlined,
+                        Icons
+                            .photo_camera_outlined,
                       ),
                     ],
                   ),
@@ -1402,10 +1531,13 @@ class _HomePageState extends State<HomePage> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Colors.blue.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(12),
+                color: Colors.blue
+                    .withOpacity(0.1),
+                borderRadius:
+                BorderRadius.circular(12),
                 border: Border.all(
-                  color: Colors.blue.withOpacity(0.3),
+                  color: Colors.blue
+                      .withOpacity(0.3),
                 ),
               ),
               child: Column(
@@ -1414,7 +1546,8 @@ class _HomePageState extends State<HomePage> {
                     "Need Help?",
                     style: TextStyle(
                       fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                      fontWeight:
+                      FontWeight.bold,
                       color: Colors.blue,
                     ),
                   ),
@@ -1429,21 +1562,28 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: 12),
                   ElevatedButton.icon(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => HelpFAQPage(),
-                      ),
-                    ),
-                    icon:
-                    const Icon(Icons.chat_bubble_outline),
+                    onPressed: () =>
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                HelpFAQPage(),
+                          ),
+                        ),
+                    icon: const Icon(
+                        Icons.chat_bubble_outline),
                     label: const Text("Start Chat"),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blue,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
+                    style:
+                    ElevatedButton.styleFrom(
+                      backgroundColor:
+                      Colors.blue,
+                      foregroundColor:
+                      Colors.white,
+                      shape:
+                      RoundedRectangleBorder(
                         borderRadius:
-                        BorderRadius.circular(20),
+                        BorderRadius
+                            .circular(20),
                       ),
                     ),
                   ),
@@ -1504,8 +1644,10 @@ class _CitizenGrievanceListScreenState
       final mine =
       all.where((g) => g.userName == widget.userName).toList();
       mine.sort((a, b) {
-        final ad = a.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final bd = b.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final ad =
+            a.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final bd =
+            b.dateSubmitted ?? DateTime.fromMillisecondsSinceEpoch(0);
         return bd.compareTo(ad);
       });
       setState(() => _list = mine);
@@ -1558,9 +1700,12 @@ class _CitizenGrievanceListScreenState
               children: [
                 Expanded(
                   child: TextField(
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Search by id or title',
+                    decoration:
+                    const InputDecoration(
+                      prefixIcon:
+                      Icon(Icons.search),
+                      hintText:
+                      'Search by id or title',
                     ),
                     onChanged: (v) =>
                         setState(() => _search = v),
@@ -1585,8 +1730,8 @@ class _CitizenGrievanceListScreenState
                     ),
                   )
                       .toList(),
-                  onChanged: (v) =>
-                      setState(() => _selectedStatus = v!),
+                  onChanged: (v) => setState(
+                          () => _selectedStatus = v!),
                 ),
               ],
             ),
@@ -1594,7 +1739,8 @@ class _CitizenGrievanceListScreenState
           Expanded(
             child: filtered.isEmpty
                 ? const Center(
-              child: Text('No grievances found.'),
+              child:
+              Text('No grievances found.'),
             )
                 : ListView.builder(
               itemCount: filtered.length,
@@ -1602,12 +1748,15 @@ class _CitizenGrievanceListScreenState
                 final g = filtered[i];
                 return Card(
                   margin:
-                  const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 5),
+                  const EdgeInsets
+                      .symmetric(
+                      horizontal: 8,
+                      vertical: 5),
                   child: ListTile(
                     leading: Icon(
                       Icons.assignment,
-                      color: getStatusColor(g.status),
+                      color: getStatusColor(
+                          g.status),
                     ),
                     title: Text(
                         '${g.id ?? '-'} • ${g.title}'),
@@ -1623,7 +1772,8 @@ class _CitizenGrievanceListScreenState
                         MaterialPageRoute(
                           builder: (_) =>
                               CitizenGrievanceDetailScreen(
-                                grievance: g,
+                                grievance:
+                                g,
                               ),
                         ),
                       );
@@ -1642,7 +1792,8 @@ class _CitizenGrievanceListScreenState
 class CitizenGrievanceDetailScreen extends StatelessWidget {
   final GrievanceModel grievance;
 
-  const CitizenGrievanceDetailScreen({super.key, required this.grievance});
+  const CitizenGrievanceDetailScreen(
+      {super.key, required this.grievance});
 
   @override
   Widget build(BuildContext context) {
@@ -1676,7 +1827,8 @@ class CitizenGrievanceDetailScreen extends StatelessWidget {
                     Chip(
                       label: Text(g.status ?? 'Unknown'),
                       backgroundColor:
-                      getStatusColor(g.status).withOpacity(0.15),
+                      getStatusColor(g.status)
+                          .withOpacity(0.15),
                       labelStyle: TextStyle(
                         color: getStatusColor(g.status),
                       ),
@@ -1695,13 +1847,15 @@ class CitizenGrievanceDetailScreen extends StatelessWidget {
                     const SizedBox(height: 8),
                     const Text(
                       'Description:',
-                      style: TextStyle(fontWeight: FontWeight.bold),
+                      style:
+                      TextStyle(fontWeight: FontWeight.bold),
                     ),
                     Text(g.description),
                     const SizedBox(height: 8),
                     const Text(
                       'Admin Remark:',
-                      style: TextStyle(fontWeight: FontWeight.bold),
+                      style:
+                      TextStyle(fontWeight: FontWeight.bold),
                     ),
                     Text(
                       (g.adminResolutionRemark ?? '').isEmpty
@@ -1717,12 +1871,14 @@ class CitizenGrievanceDetailScreen extends StatelessWidget {
               const Text(
                 'Attached Images',
                 style: TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.bold),
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
               GridView.builder(
                 shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
+                physics:
+                const NeverScrollableScrollPhysics(),
                 itemCount: g.imageUrls.length,
                 gridDelegate:
                 const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1732,16 +1888,19 @@ class CitizenGrievanceDetailScreen extends StatelessWidget {
                 ),
                 itemBuilder: (context, index) {
                   final imgUrl =
-                  ApiService.buildImageUrl(g.imageUrls[index]);
+                  ApiService.buildImageUrl(
+                      g.imageUrls[index]);
                   return ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius:
+                    BorderRadius.circular(8),
                     child: Image.network(
                       imgUrl,
                       fit: BoxFit.cover,
-                      errorBuilder:
-                          (context, error, stackTrace) =>
+                      errorBuilder: (context, error,
+                          stackTrace) =>
                       const Center(
-                          child: Icon(Icons.broken_image)),
+                          child: Icon(
+                              Icons.broken_image)),
                     ),
                   );
                 },
@@ -1750,7 +1909,8 @@ class CitizenGrievanceDetailScreen extends StatelessWidget {
             const SizedBox(height: 12),
             const Text(
               'Note: This is a read-only view. You cannot modify submitted grievance details.',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
+              style:
+              TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ],
         ),
@@ -1773,7 +1933,8 @@ class GrievanceForm extends StatefulWidget {
 
 class _GrievanceFormState extends State<GrievanceForm> {
   final TextEditingController descCtrl = TextEditingController();
-  final TextEditingController _addressCtrl = TextEditingController();
+  final TextEditingController _addressCtrl =
+  TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
   final List<Uint8List?> images = [null, null, null];
@@ -1805,7 +1966,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
   Future<void> _pickImage(int index, bool fromCamera) async {
     try {
       final pickedFile = await _picker.pickImage(
-        source: fromCamera ? ImageSource.camera : ImageSource.gallery,
+        source:
+        fromCamera ? ImageSource.camera : ImageSource.gallery,
       );
       if (pickedFile == null) return;
 
@@ -1844,7 +2006,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
     }
   }
 
-  void _removeImage(int index) => setState(() => images[index] = null);
+  void _removeImage(int index) =>
+      setState(() => images[index] = null);
 
   // Speech input
   Future<void> _startListening() async {
@@ -1867,7 +2030,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Speech recognition not available.'),
+              content:
+              Text('Speech recognition not available.'),
             ),
           );
         }
@@ -1882,9 +2046,10 @@ class _GrievanceFormState extends State<GrievanceForm> {
         onResult: (result) {
           setState(() {
             descCtrl.text = result.recognizedWords;
-            descCtrl.selection = TextSelection.fromPosition(
-              TextPosition(offset: descCtrl.text.length),
-            );
+            descCtrl.selection =
+                TextSelection.fromPosition(
+                  TextPosition(offset: descCtrl.text.length),
+                );
           });
         },
         partialResults: true,
@@ -1931,7 +2096,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
 
   Future<bool> _ensureLocationServiceAndPermission() async {
     if (kIsWeb) return true;
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    bool serviceEnabled =
+    await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1951,7 +2117,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
       if (permission == LocationPermission.denied) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Location permission denied')),
+            const SnackBar(
+                content: Text('Location permission denied')),
           );
         }
         return false;
@@ -1984,12 +2151,16 @@ class _GrievanceFormState extends State<GrievanceForm> {
     }
     try {
       Position? last;
-      if (!kIsWeb) last = await Geolocator.getLastKnownPosition();
+      if (!kIsWeb)
+        last = await Geolocator.getLastKnownPosition();
       Position position;
       if (last != null) {
         final lastTs = last.timestamp;
         if (lastTs != null &&
-            DateTime.now().difference(lastTs).inMinutes <= 2) {
+            DateTime.now()
+                .difference(lastTs)
+                .inMinutes <=
+                2) {
           position = last;
         } else {
           position = await Geolocator.getCurrentPosition(
@@ -2014,17 +2185,24 @@ class _GrievanceFormState extends State<GrievanceForm> {
           final p = placemarks.first;
           final parts = [
             if ((p.name ?? '').isNotEmpty) p.name,
-            if ((p.subLocality ?? '').isNotEmpty) p.subLocality,
-            if ((p.locality ?? '').isNotEmpty) p.locality,
-            if ((p.subAdministrativeArea ?? '').isNotEmpty)
+            if ((p.subLocality ?? '').isNotEmpty)
+              p.subLocality,
+            if ((p.locality ?? '').isNotEmpty)
+              p.locality,
+            if ((p.subAdministrativeArea ?? '')
+                .isNotEmpty)
               p.subAdministrativeArea,
-            if ((p.administrativeArea ?? '').isNotEmpty)
+            if ((p.administrativeArea ?? '')
+                .isNotEmpty)
               p.administrativeArea,
-            if ((p.postalCode ?? '').isNotEmpty) p.postalCode,
-            if ((p.country ?? '').isNotEmpty) p.country,
+            if ((p.postalCode ?? '').isNotEmpty)
+              p.postalCode,
+            if ((p.country ?? '').isNotEmpty)
+              p.country,
           ];
-          final addr =
-          parts.where((s) => s != null && s.isNotEmpty).join(', ');
+          final addr = parts
+              .where((s) => s != null && s.isNotEmpty)
+              .join(', ');
           setState(() {
             _currentAddress = addr;
             _addressCtrl.text = addr;
@@ -2036,13 +2214,17 @@ class _GrievanceFormState extends State<GrievanceForm> {
     } on TimeoutException catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Location request timed out.')),
+          const SnackBar(
+              content:
+              Text('Location request timed out.')),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Unable to get location: $e')),
+          SnackBar(
+              content:
+              Text('Unable to get location: $e')),
         );
       }
     } finally {
@@ -2059,8 +2241,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
         showModalBottomSheet(
           context: context,
           shape: const RoundedRectangleBorder(
-              borderRadius:
-              BorderRadius.vertical(top: Radius.circular(25.0))),
+              borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(25.0))),
           builder: (c) {
             return Padding(
               padding: const EdgeInsets.all(16.0),
@@ -2072,11 +2254,13 @@ class _GrievanceFormState extends State<GrievanceForm> {
                   const Text(
                     'Add Supporting Evidence',
                     style: TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.bold),
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold),
                   ),
                   const Divider(),
                   ListTile(
-                    leading: const Icon(Icons.photo_library,
+                    leading: const Icon(
+                        Icons.photo_library,
                         color: Colors.blue),
                     title: const Text('Upload from Gallery'),
                     onTap: () {
@@ -2085,8 +2269,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
                     },
                   ),
                   ListTile(
-                    leading:
-                    const Icon(Icons.camera_alt, color: Colors.green),
+                    leading: const Icon(Icons.camera_alt,
+                        color: Colors.green),
                     title: const Text('Take a Photo'),
                     onTap: () {
                       Navigator.pop(c);
@@ -2103,7 +2287,9 @@ class _GrievanceFormState extends State<GrievanceForm> {
         width: 100,
         height: 100,
         decoration: BoxDecoration(
-          color: hasImage ? Colors.grey.shade100 : Colors.blue.shade50,
+          color: hasImage
+              ? Colors.grey.shade100
+              : Colors.blue.shade50,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: hasImage
@@ -2114,7 +2300,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
           boxShadow: hasImage
               ? [
             BoxShadow(
-              color: Colors.black.withOpacity(0.1),
+              color: Colors.black
+                  .withOpacity(0.1),
               blurRadius: 5,
             )
           ]
@@ -2125,8 +2312,10 @@ class _GrievanceFormState extends State<GrievanceForm> {
           fit: StackFit.expand,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.memory(imageBytes!, fit: BoxFit.cover),
+              borderRadius:
+              BorderRadius.circular(10),
+              child: Image.memory(imageBytes!,
+                  fit: BoxFit.cover),
             ),
             Positioned(
               right: -5,
@@ -2136,28 +2325,35 @@ class _GrievanceFormState extends State<GrievanceForm> {
                   color: Colors.red,
                   shape: BoxShape.circle,
                   border: Border.all(
-                      color: Colors.white, width: 1),
+                      color: Colors.white,
+                      width: 1),
                 ),
                 child: IconButton(
                   icon: const Icon(Icons.close,
-                      color: Colors.white, size: 15),
+                      color: Colors.white,
+                      size: 15),
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  onPressed: () => _removeImage(index),
+                  constraints:
+                  const BoxConstraints(),
+                  onPressed: () =>
+                      _removeImage(index),
                 ),
               ),
             ),
           ],
         )
             : const Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment:
+          MainAxisAlignment.center,
           children: [
             Icon(Icons.add_a_photo,
                 color: Colors.blue, size: 30),
             SizedBox(height: 6),
             Text(
               'Add Photo',
-              style: TextStyle(color: Colors.blue, fontSize: 12),
+              style: TextStyle(
+                  color: Colors.blue,
+                  fontSize: 12),
             ),
           ],
         ),
@@ -2169,8 +2365,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
     if (descCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content:
-          Text('Please describe your grievance before submitting.'),
+          content: Text(
+              'Please describe your grievance before submitting.'),
         ),
       );
       return;
@@ -2193,7 +2389,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
+      builder: (_) =>
+      const Center(child: CircularProgressIndicator()),
     );
 
     try {
@@ -2206,7 +2403,9 @@ class _GrievanceFormState extends State<GrievanceForm> {
         userName: widget.userName,
         title: title,
         description: descCtrl.text.trim(),
-        address: manualAddr.isNotEmpty ? manualAddr : (_currentAddress ?? ''),
+        address: manualAddr.isNotEmpty
+            ? manualAddr
+            : (_currentAddress ?? ''),
         latitude: _currentPosition?.latitude,
         longitude: _currentPosition?.longitude,
       );
@@ -2214,16 +2413,18 @@ class _GrievanceFormState extends State<GrievanceForm> {
       final List<Uint8List> imageBytes =
       images.whereType<Uint8List>().toList();
 
-      final created = await ApiService.createGrievance(grievance, imageBytes);
-
+      final created = await ApiService.createGrievance(
+          grievance, imageBytes);
 
       if (!mounted) return;
 
-      Navigator.of(context, rootNavigator: true).pop(); // close loading
+      Navigator.of(context, rootNavigator: true)
+          .pop(); // close loading
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Your grievance has been submitted successfully.'),
+          content: Text(
+              'Your grievance has been submitted successfully.'),
           backgroundColor: Colors.green,
         ),
       );
@@ -2232,11 +2433,14 @@ class _GrievanceFormState extends State<GrievanceForm> {
       Navigator.pop(context, created);
     } catch (e, st) {
       try {
-        Navigator.of(context, rootNavigator: true).pop();
+        Navigator.of(context, rootNavigator: true)
+            .pop();
       } catch (_) {}
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit grievance: $e')),
+          SnackBar(
+              content: Text(
+                  'Failed to submit grievance: $e')),
         );
       }
       // ignore: avoid_print
@@ -2269,7 +2473,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
             const SizedBox(height: 8),
             const Text(
               'Provide a detailed description of the issue you are facing.',
-              style: TextStyle(fontSize: 14, color: Colors.grey),
+              style:
+              TextStyle(fontSize: 14, color: Colors.grey),
             ),
             const Divider(height: 30),
             Text(
@@ -2285,23 +2490,28 @@ class _GrievanceFormState extends State<GrievanceForm> {
               controller: descCtrl,
               maxLines: 6,
               decoration: InputDecoration(
-                labelText: 'Describe your grievance here...',
+                labelText:
+                'Describe your grievance here...',
                 alignLabelWithHint: true,
                 filled: true,
                 fillColor: Colors.grey.shade50,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius:
+                  BorderRadius.circular(12),
                   borderSide: BorderSide.none,
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius:
+                  BorderRadius.circular(12),
                   borderSide: BorderSide(
-                    color: Theme.of(context).primaryColor,
+                    color:
+                    Theme.of(context).primaryColor,
                     width: 2,
                   ),
                 ),
                 suffixIcon: Padding(
-                  padding: const EdgeInsets.only(bottom: 80.0),
+                  padding: const EdgeInsets.only(
+                      bottom: 80.0),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment:
@@ -2309,33 +2519,46 @@ class _GrievanceFormState extends State<GrievanceForm> {
                     children: [
                       if (isListening)
                         Padding(
-                          padding: const EdgeInsets.only(right: 8.0),
+                          padding:
+                          const EdgeInsets.only(
+                              right: 8.0),
                           child: IconButton(
                             icon: const Icon(Icons.mic,
-                                color: Colors.red, size: 30),
+                                color: Colors.red,
+                                size: 30),
                             onPressed: _stopListening,
-                            tooltip: 'Tap to stop recording',
+                            tooltip:
+                            'Tap to stop recording',
                           ),
                         ),
                       if (showTick)
                         IconButton(
-                          icon: const Icon(Icons.check_circle,
-                              color: Colors.green, size: 30),
+                          icon: const Icon(
+                              Icons.check_circle,
+                              color: Colors.green,
+                              size: 30),
                           onPressed: _confirmText,
                           tooltip: 'Confirm text',
                         ),
                       if (showCross)
                         IconButton(
                           icon: const Icon(Icons.cancel,
-                              color: Colors.red, size: 30),
-                          onPressed: _clearTextAndRestart,
+                              color: Colors.red,
+                              size: 30),
+                          onPressed:
+                          _clearTextAndRestart,
                           tooltip:
                           'Clear and restart voice input',
                         ),
-                      if (!isListening && !showTick && !showCross)
+                      if (!isListening &&
+                          !showTick &&
+                          !showCross)
                         IconButton(
-                          icon: const Icon(Icons.mic_none,
-                              size: 30, color: Colors.blueGrey),
+                          icon: const Icon(
+                              Icons.mic_none,
+                              size: 30,
+                              color:
+                              Colors.blueGrey),
                           onPressed: _startListening,
                           tooltip:
                           'Tap to start voice input (Kannada/English)',
@@ -2358,7 +2581,8 @@ class _GrievanceFormState extends State<GrievanceForm> {
             const SizedBox(height: 8),
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(12.0),
+                padding:
+                const EdgeInsets.all(12.0),
                 child: Column(
                   crossAxisAlignment:
                   CrossAxisAlignment.start,
@@ -2368,17 +2592,21 @@ class _GrievanceFormState extends State<GrievanceForm> {
                         Expanded(
                           child: _manualAddressMode
                               ? TextField(
-                            controller: _addressCtrl,
+                            controller:
+                            _addressCtrl,
                             decoration:
                             const InputDecoration(
                               labelText:
                               'Enter address (manually)',
-                              border: OutlineInputBorder(),
+                              border:
+                              OutlineInputBorder(),
                             ),
                           )
                               : (_currentAddress != null
-                              ? Text('Address: $_currentAddress')
-                              : _currentPosition != null
+                              ? Text(
+                              'Address: $_currentAddress')
+                              : _currentPosition !=
+                              null
                               ? Text(
                               'Lat: ${_currentPosition!.latitude.toStringAsFixed(6)}, '
                                   'Lng: ${_currentPosition!.longitude.toStringAsFixed(6)}')
@@ -2398,11 +2626,16 @@ class _GrievanceFormState extends State<GrievanceForm> {
                             : Column(
                           children: [
                             ElevatedButton.icon(
-                              onPressed: _getCurrentLocation,
-                              icon: const Icon(Icons.my_location),
-                              label: const Text('Get Location'),
+                              onPressed:
+                              _getCurrentLocation,
+                              icon: const Icon(
+                                  Icons
+                                      .my_location),
+                              label: const Text(
+                                  'Get Location'),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(
+                                height: 6),
                             TextButton.icon(
                               onPressed: () {
                                 setState(() {
@@ -2411,14 +2644,18 @@ class _GrievanceFormState extends State<GrievanceForm> {
                                   if (!_manualAddressMode &&
                                       _currentAddress !=
                                           null) {
-                                    _addressCtrl.text =
+                                    _addressCtrl
+                                        .text =
                                     _currentAddress!;
                                   }
                                 });
                               },
-                              icon: Icon(_manualAddressMode
-                                  ? Icons.location_on_outlined
-                                  : Icons.edit_location),
+                              icon: Icon(
+                                  _manualAddressMode
+                                      ? Icons
+                                      .location_on_outlined
+                                      : Icons
+                                      .edit_location),
                               label: Text(
                                 _manualAddressMode
                                     ? 'Use GPS'
@@ -2432,8 +2669,9 @@ class _GrievanceFormState extends State<GrievanceForm> {
                     const SizedBox(height: 8),
                     const Text(
                       'Press "Get Location" to auto-fill your location, or choose "Type address" to enter manually.',
-                      style:
-                      TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey),
                     ),
                   ],
                 ),
@@ -2452,14 +2690,18 @@ class _GrievanceFormState extends State<GrievanceForm> {
             Row(
               mainAxisAlignment:
               MainAxisAlignment.spaceBetween,
-              children: [for (int i = 0; i < 3; i++) _buildImagePicker(i)],
+              children: [
+                for (int i = 0; i < 3; i++)
+                  _buildImagePicker(i)
+              ],
             ),
             const SizedBox(height: 26),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
                 onPressed: _submitGrievance,
-                icon: const Icon(Icons.send, color: Colors.white),
+                icon: const Icon(Icons.send,
+                    color: Colors.white),
                 label: const Text(
                   'SUBMIT GRIEVANCE',
                   style: TextStyle(
@@ -2469,10 +2711,11 @@ class _GrievanceFormState extends State<GrievanceForm> {
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.green,
-                  padding:
-                  const EdgeInsets.symmetric(vertical: 16),
+                  padding: const EdgeInsets.symmetric(
+                      vertical: 16),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius:
+                    BorderRadius.circular(12),
                   ),
                   elevation: 4,
                 ),
@@ -2484,6 +2727,7 @@ class _GrievanceFormState extends State<GrievanceForm> {
     );
   }
 }
+
 
 // ======================================================
 //  Help & FAQ (AI Chatbot) – same logic, only UI

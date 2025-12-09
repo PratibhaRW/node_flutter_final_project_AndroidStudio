@@ -4,7 +4,7 @@
 // Connected to Node.js + MongoDB backend via ApiService.
 //
 // Flows:
-//  - Admin login (dummy admin / 1234)
+//  - Admin login (strict: abc@gmail.com / abc@29)
 //  - Dashboard with metrics
 //  - View list of all grievances / filtered by status
 //  - Open detail screen, update status, assign department, add remark
@@ -59,7 +59,9 @@ Color getStatusColor(String? status) {
 List<GrievanceModel> grievances = [];
 
 // ======================================================
-//  Admin Login Page
+//  Admin Login Page  (STRICT – fixed credentials, no autofill)
+//  Only email: abc@gmail.com
+//  Only password: abc@29
 // ======================================================
 
 class AdminLoginPage extends StatefulWidget {
@@ -70,131 +72,181 @@ class AdminLoginPage extends StatefulWidget {
 }
 
 class _AdminLoginPageState extends State<AdminLoginPage> {
-  final TextEditingController adminIdCtrl =
-  TextEditingController(text: 'admin');
-  final TextEditingController passCtrl = TextEditingController(text: '1234');
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _emailCtrl = TextEditingController();
+  final TextEditingController _passwordCtrl = TextEditingController();
+  bool _obscure = true;
 
   @override
   void dispose() {
-    adminIdCtrl.dispose();
-    passCtrl.dispose();
+    _emailCtrl.dispose();
+    _passwordCtrl.dispose();
     super.dispose();
+  }
+
+  void _showError(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: Colors.red,
+      ),
+    );
+  }
+
+  void _submitAdminLogin() {
+    if (!_formKey.currentState!.validate()) {
+      _showError('Please enter email and password.');
+      return;
+    }
+
+    final email = _emailCtrl.text.trim();
+    final password = _passwordCtrl.text.trim();
+
+    // ✅ HARD CODED ADMIN CREDENTIALS
+    if (email == 'abc@gmail.com' && password == 'abc@29') {
+      // Go to real admin dashboard
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const AdminDashboard(),
+        ),
+      );
+    } else {
+      _showError('Invalid admin credentials.');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Card(
       elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Container(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(22),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(12),
           gradient: LinearGradient(
             colors: [
-              Colors.red[700]!,
-              Colors.orange[800]!,
+              Colors.deepPurple,
+              Colors.indigo.shade400,
             ],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Admin Access',
-              style: TextStyle(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "Admin Login",
+                style: TextStyle(
                   color: Colors.white,
                   fontSize: 20,
-                  fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Secure administrative portal',
-              style: TextStyle(color: Colors.white70),
-            ),
-            const SizedBox(height: 16),
-            _buildTextField(
-              'Admin ID',
-              'Enter your admin ID',
-              Icons.person_outline,
-              controller: adminIdCtrl,
-            ),
-            const SizedBox(height: 12),
-            _buildTextField(
-              'Password',
-              'Enter your password',
-              Icons.lock_outline,
-              obscureText: true,
-              showEye: true,
-              controller: passCtrl,
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  if (adminIdCtrl.text == 'admin' && passCtrl.text == '1234') {
-                    Navigator.pushReplacement(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const AdminDashboard(),
-                      ),
-                    );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Invalid Admin ID or Password')),
-                    );
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: Colors.red[700],
+                  fontWeight: FontWeight.bold,
                 ),
-                child: const Text('Access Admin Panel'),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+              const SizedBox(height: 4),
+              const Text(
+                "Restricted access for authorized staff only",
+                style: TextStyle(color: Colors.white70),
+              ),
+              const SizedBox(height: 18),
 
-  Widget _buildTextField(
-      String label,
-      String hint,
-      IconData icon, {
-        bool obscureText = false,
-        bool showEye = false,
-        required TextEditingController controller,
-      }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(color: Colors.white)),
-        const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          obscureText: obscureText,
-          decoration: InputDecoration(
-            hintText: hint,
-            filled: true,
-            fillColor: Colors.white,
-            prefixIcon: Icon(icon, color: Colors.grey),
-            suffixIcon: showEye
-                ? const Icon(Icons.remove_red_eye_outlined, color: Colors.grey)
-                : null,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              // EMAIL
+              const Text(
+                "Admin Email",
+                style: TextStyle(color: Colors.white, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _emailCtrl,
+                validator: (v) =>
+                (v == null || v.isEmpty) ? 'Email is required' : null,
+                keyboardType: TextInputType.emailAddress,
+                autofillHints: const <String>[], // 🔒 turn off autofill hints
+                enableSuggestions: false,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'Enter admin email',
+                  filled: true,
+                  fillColor: Colors.white,
+                  prefixIcon: const Icon(Icons.email, color: Colors.grey),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding:
+                  const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // PASSWORD
+              const Text(
+                "Password",
+                style: TextStyle(color: Colors.white, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _passwordCtrl,
+                validator: (v) =>
+                (v == null || v.isEmpty) ? 'Password is required' : null,
+                obscureText: _obscure,
+                enableSuggestions: false,
+                autocorrect: false,
+                autofillHints: const <String>[], // 🔒 no password autofill
+                decoration: InputDecoration(
+                  hintText: 'Enter admin password',
+                  filled: true,
+                  fillColor: Colors.white,
+                  prefixIcon: const Icon(Icons.lock, color: Colors.grey),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _obscure = !_obscure;
+                      });
+                    },
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding:
+                  const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: _submitAdminLogin,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.deepPurple,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    "Sign In as Admin",
+                    style: TextStyle(fontSize: 16),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-      ],
+      ),
     );
   }
 }

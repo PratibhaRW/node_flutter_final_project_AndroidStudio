@@ -13,6 +13,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   image_picker: ^1.2.0
   flutter_image_compress: ^2.3.0
+  shared_preferences: ^2.2.2
   geolocator: ^14.0.2
   geocoding: ^4.0.0
   geolocator_web: ^4.1.3
